@@ -156,8 +156,106 @@ html, body {
   box-shadow: 0 0 6px rgba(48, 209, 88, .6);
 }
 
+/* ---------- 形态转换动画层：只在 morph 形态下出现 ---------- */
+
+.morph {
+  position: absolute;
+  inset: 0;
+  display: none;
+  pointer-events: none;
+}
+
+.stage[data-shape="morph"] .morph { display: block; }
+
+.stage[data-shape="morph"] .ground-shadow { display: none; }
+
+/* morph 形态下球与岛各留一份"精确副本"，位置由 morph.ts 换算后写进变量，
+   位移、尺寸与透明度也由它逐帧写内联样式。
+   层序：曲线身体垫底，球/岛副本在上，脸永远最上面——这样副本淡入淡出时，
+   底下始终有一块不透明的黑色接着，不会出现整体变透明的瞬间 */
+.stage[data-shape="morph"] .ball,
+.stage[data-shape="morph"] .island {
+  position: absolute;
+  inset: auto;
+  animation: none;
+  pointer-events: none;
+}
+
+.stage[data-shape="morph"] .ball {
+  left: var(--ball-x);
+  top: var(--ball-y);
+  transform-origin: 50% 50%;
+  z-index: 2;
+  will-change: transform, opacity;
+}
+
+.stage[data-shape="morph"] .island {
+  left: var(--island-x);
+  top: var(--island-y);
+  width: var(--island-w);
+  height: var(--island-h);
+  z-index: 3;
+}
+
+/* 曲线身体：铺满画布，超出屏幕顶边的部分被裁掉，正好表现"嵌进屏幕边缘" */
+.morph-svg {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  z-index: 1;
+}
+
+.morph-body {
+  fill: #000;
+}
+
+/* 跟着曲线走的那张脸：尺寸同球脸，以脸的中心定位 */
+.morph-face {
+  --eye-w: 11px;
+  --eye-h: 22px;
+  --eye-gap: 14px;
+  --gaze-max-x: 4px;
+  --gaze-max-y: 3px;
+  --face-x: 0px;
+  --face-y: 0px;
+  --face-scale: 1;
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 4;
+  transform-origin: 50% 50%;
+  transform:
+    translate(
+      calc(var(--face-x) - 18px + var(--gaze-nx) * var(--gaze-max-x)),
+      calc(var(--face-y) - 11px + var(--gaze-ny) * var(--gaze-max-y))
+    )
+    scale(var(--face-scale));
+  transition: none;
+  opacity: 0;
+}
+
+/* 落定：回弹一下，像是挂稳/落稳了 */
+.island.is-landing {
+  transform-origin: 50% 0;
+  animation: island-land 200ms ease-out;
+}
+
+.ball.is-landing {
+  animation: ball-land 340ms cubic-bezier(.3, 1.6, .5, 1);
+}
+
+@keyframes island-land {
+  from { transform: scale(1.03, 1.14); }
+  to { transform: none; }
+}
+
+@keyframes ball-land {
+  from { transform: scale(1.14, .82); }
+  to { transform: none; }
+}
+
 /* 尊重系统减少动态效果设置：全部动画静止 */
 @media (prefers-reduced-motion: reduce) {
-  .ball, .ground-shadow { animation: none; }
+  .ball, .ground-shadow, .island { animation: none; }
   .face { transition: none; }
 }

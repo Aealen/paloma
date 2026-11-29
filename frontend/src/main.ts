@@ -1,10 +1,13 @@
 // 细节 01 生命感：眨眼调度 + 视线跟随/漫游，球与岛共用同一张脸。
 // 细节 02 拖动：系统级拖动，移动超过阈值才算拖，轻点不算。
 // 细节 03 形态：球 / 顶部灵动岛，窗口几何随形态切换。
+// 细节 04 转换：球与岛之间用水滴粘连动画过渡（见 morph.ts）。
 // 呼吸与阴影是纯 CSS 动画（见 styles.css），这里只驱动需要随机性与输入的部分。
 
 import { LogicalSize, PhysicalPosition } from '@tauri-apps/api/dpi'
 import { currentMonitor, getCurrentWindow } from '@tauri-apps/api/window'
+import { morphTo } from './morph'
+import { SHAPES, islandWindowRect, type Shape } from './shapes'
 
 const GAZE_SMOOTH_MS = 80
 const WANDER_IDLE_MS = 5000
@@ -16,17 +19,12 @@ const DRAG_THRESHOLD_PX = 4
 // 拖动结束后系统补出的事件可能被识别成双击，这段时间内的双击不算数
 const DOUBLE_CLICK_GUARD_MS = 500
 
-// 各形态的窗口尺寸（逻辑像素）。岛态下 .island 铺满整个窗口，所以改这里就是改岛的尺寸。
-const SHAPES = {
-  ball: { width: 144, height: 104 },
-  island: { width: 320, height: 38 },
-} as const
-type Shape = keyof typeof SHAPES
-
 // 最近一次拖动开始的时刻，用于挡掉拖动后紧跟的假双击
 let lastDragStartedAt = 0
 // 变成岛之前球所在的位置，变回球时回到原处
 let ballHome: PhysicalPosition | null = null
+// 转换动画进行中
+let morphing = false
 
 function setupBlink(stage: HTMLElement): void {
   const schedule = (): void => {
@@ -123,7 +121,8 @@ function setupDrag(el: HTMLElement): void {
   })
 }
 
-async function applyShape(shape: Shape): Promise<void> {
+/** 不播动画直接切换：窗口改尺寸、挪位置，页面换形态 */
+async function switchInstantly(shape: Shape): Promise<void> {
   const win = getCurrentWindow()
   const stage = document.querySelector<HTMLElement>('.stage')
   if (!stage) return
@@ -132,14 +131,11 @@ async function applyShape(shape: Shape): Promise<void> {
   stage.classList.add('is-switching')
   try {
     if (shape === 'island') {
-      ballHome = await win.outerPosition()
       const monitor = await currentMonitor()
       if (!monitor) return
       await win.setSize(new LogicalSize(box.width, box.height))
-      // 贴顶居中。位置用物理像素，保证窗口顶边与屏幕顶边像素级重合。
-      const width = Math.round(box.width * monitor.scaleFactor)
-      const x = monitor.position.x + Math.round((monitor.size.width - width) / 2)
-      await win.setPosition(new PhysicalPosition(x, monitor.position.y))
+      const rect = islandWindowRect(monitor)
+      await win.setPosition(new PhysicalPosition(rect.left, rect.top))
     } else {
       await win.setSize(new LogicalSize(box.width, box.height))
       if (ballHome) await win.setPosition(ballHome)
@@ -147,6 +143,22 @@ async function applyShape(shape: Shape): Promise<void> {
     stage.dataset.shape = shape
   } finally {
     stage.classList.remove('is-switching')
+  }
+}
+
+async function applyShape(shape: Shape): Promise<void> {
+  if (morphing) return
+  const win = getCurrentWindow()
+  if (shape === 'island') ballHome = await win.outerPosition()
+  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    await switchInstantly(shape)
+    return
+  }
+  morphing = true
+  try {
+    await morphTo(shape, ballHome ?? (await win.outerPosition()))
+  } finally {
+    morphing = false
   }
 }
 
