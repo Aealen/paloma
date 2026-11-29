@@ -4,7 +4,7 @@
 
 * { box-sizing: border-box; }
 
-html, body, #root {
+html, body {
   width: 100%;
   height: 100%;
   margin: 0;
@@ -13,13 +13,69 @@ html, body, #root {
   user-select: none;
 }
 
-/* 舞台：144×104，球垂直略偏上，阴影落在底部。 */
+/* ---------- 形态：球 / 顶部灵动岛，由 data-shape 决定 ---------- */
+
+/* 球态下舞台是 144×104，球垂直居中；岛态下舞台铺满 264×38 的窗口。 */
 .stage {
+  --gaze-nx: 0;
+  --gaze-ny: 0;
   position: relative;
   width: 100%;
   height: 100%;
   display: grid;
   place-items: center;
+}
+
+.stage[data-shape="ball"] .island,
+.stage[data-shape="island"] .ball,
+.stage[data-shape="island"] .ground-shadow { display: none; }
+
+/* 形态切换时窗口尺寸在变，切换期间先藏起来，避免露出中间态的错误形状 */
+.stage.is-switching { visibility: hidden; }
+
+/* ---------- 脸：球与岛共用一套眼睛，尺寸与视线幅度各自定义 ---------- */
+
+.face {
+  display: flex;
+  align-items: center;
+  gap: var(--eye-gap);
+  transform: translate(calc(var(--gaze-nx) * var(--gaze-max-x)), calc(var(--gaze-ny) * var(--gaze-max-y)));
+  transition: transform 80ms linear;
+  will-change: transform;
+}
+
+.ball .face {
+  --eye-w: 11px;
+  --eye-h: 22px;
+  --eye-gap: 14px;
+  --gaze-max-x: 4px;
+  --gaze-max-y: 3px;
+  position: absolute;
+  inset: 0;
+  justify-content: center;
+}
+
+.island .face {
+  --eye-w: 7px;
+  --eye-h: 14px;
+  --eye-gap: 9px;
+  --gaze-max-x: 3px;
+  --gaze-max-y: 2px;
+}
+
+.eye {
+  width: var(--eye-w);
+  height: var(--eye-h);
+  border-radius: calc(var(--eye-w) / 2);
+  background: #f5f5f7;
+  transform-origin: 50% 50%;
+  transition: transform 140ms ease-out;
+}
+
+/* 闭合用 160ms、睁开用 140ms：不对称才自然 */
+.is-blinking .eye {
+  transform: scaleY(.08);
+  transition-duration: 160ms;
 }
 
 /* ---------- 球体：三层连续径向光 + 底缘环境反光 ---------- */
@@ -37,35 +93,7 @@ html, body, #root {
   transform-origin: 50% 60%;
   animation: breathe 2.8s ease-in-out infinite;
   will-change: transform;
-}
-
-/* ---------- 眼睛：白色圆角竖条，跟随与漫游由 CSS 变量驱动 ---------- */
-
-.eyes {
-  position: absolute;
-  inset: 0;
-  display: flex;
-  justify-content: center;
-  align-items: center;
-  gap: 14px;
-  transform: translate(var(--gaze-x, 0px), var(--gaze-y, 0px));
-  transition: transform 80ms linear;
-  will-change: transform;
-}
-
-.eye {
-  width: 11px;
-  height: 22px;
-  border-radius: 5.5px;
-  background: #f5f5f7;
-  transform-origin: 50% 50%;
-  transition: transform 140ms ease-out;
-}
-
-/* 闭合用 160ms、睁开用 140ms：不对称才自然 */
-.ball.is-blinking .eye {
-  transform: scaleY(.08);
-  transition-duration: 160ms;
+  cursor: grab;
 }
 
 /* ---------- 接地阴影：与呼吸同步缩放 ---------- */
@@ -94,8 +122,42 @@ html, body, #root {
   50% { transform: scale(.92); opacity: .7; }
 }
 
+/* ---------- 顶部灵动岛：从屏幕顶边垂下的一段 ---------- */
+
+/* 窗口顶边与屏幕顶边重合，所以上沿是直角、无缝；
+   下沿两角用小圆角。纯黑，靠内容点亮。圆角大小改 --island-radius 即可。 */
+.island {
+  --island-radius: 10px;
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 18px 0 20px;
+  background: #000;
+  border-radius: 0 0 var(--island-radius) var(--island-radius);
+  cursor: grab;
+}
+
+.island-status {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font: 500 13px/1 "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
+  letter-spacing: .2px;
+  color: rgba(255, 255, 255, .92);
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #30d158;
+  box-shadow: 0 0 6px rgba(48, 209, 88, .6);
+}
+
 /* 尊重系统减少动态效果设置：全部动画静止 */
 @media (prefers-reduced-motion: reduce) {
   .ball, .ground-shadow { animation: none; }
-  .eyes { transition: none; }
+  .face { transition: none; }
 }
