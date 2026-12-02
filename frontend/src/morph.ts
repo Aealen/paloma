@@ -5,9 +5,9 @@
 // 全程窗口左上角只在飞行中变化，而飞行是连续运动，所以画面不需要藏起来，也就不会闪。
 // 曲线的关键帧：压扁的椭圆 → 摊宽 → 两端鼓中间细腰（液桥被拉细）→ 展开 → 岛的精确轮廓，
 // 关键帧之间对锚点和控制点插值（见 outline.ts）。回程沿用同一条时间轴倒放。
-import { LogicalSize, PhysicalPosition, PhysicalSize } from '@tauri-apps/api/dpi'
-import { currentMonitor, getCurrentWindow } from '@tauri-apps/api/window'
+import { currentMonitor } from '@tauri-apps/api/window'
 import { BALL_DIAMETER, SHAPES, ballBodyRect, ballWindowRect, islandWindowRect, type Shape } from './shapes'
+import { nativeRect, placeWindow } from './native-window'
 import { blend, dumbbell, ellipse, islandOutline, toPath, type Outline } from './outline'
 
 const DURATION_MS = 700
@@ -88,7 +88,13 @@ export interface MorphSession {
   /** 渲染时间轴上 t（0 球、1 岛）时刻的画面 */
   seek(t: number): void
   /** 结束动画，把窗口原地收成目标形态的尺寸 */
-  finish(target: Shape, ballWindow?: PhysicalPosition): Promise<void>
+  finish(target: Shape, ballWindow?: Point2): Promise<void>
+}
+
+/** 物理像素坐标（与 native-window.ts 的读写格式一致） */
+export interface Point2 {
+  x: number
+  y: number
 }
 
 /**
@@ -96,8 +102,7 @@ export interface MorphSession {
  * @param target 要变成的形态
  * @param ballWindow 球窗口左上角在屏幕上的物理坐标：去岛时是当前位置，回球时是终点位置
  */
-export async function prepare(target: Shape, ballWindow?: PhysicalPosition): Promise<MorphSession> {
-  const win = getCurrentWindow()
+export async function prepare(target: Shape, ballWindow?: Point2): Promise<MorphSession> {
   const stage = required<HTMLElement>('.stage')
   const ballEl = required<HTMLElement>('.ball')
   const islandEl = required<HTMLElement>('.island')
@@ -107,9 +112,15 @@ export async function prepare(target: Shape, ballWindow?: PhysicalPosition): Pro
   const monitor = await currentMonitor()
   if (!monitor) throw new Error('找不到显示器')
   const scale = monitor.scaleFactor
-  const pos = ballWindow ?? (await win.outerPosition())
-  const island = islandWindowRect(monitor)
-  const ball = ballBodyRect(monitor, ballWindowRect(monitor, pos.x, pos.y))
+  const cur = await nativeRect()
+  const pos = ballWindow ?? cur
+  // 岛窗口的实际位置：正向时岛在标准贴顶位；倒放（岛→球）时岛窗口就在当前位置
+  // （拖离后松手的地方），不能用标准岛位，否则窗口会先瞬移回屏幕顶部再飞向目标
+  const island = target === 'island'
+    ? islandWindowRect(monitor)
+    : { left: cur.x, top: cur.y, width: cur.width, height: cur.height }
+  const ballWindowOnScreen = ballWindowRect(monitor, pos.x, pos.y)
+  const ball = ballBodyRect(monitor, ballWindowOnScreen)
   const toCss = (value: number): number => value / scale
   const radius = toCss(ball.width) / 2
 
@@ -191,10 +202,10 @@ export async function prepare(target: Shape, ballWindow?: PhysicalPosition): Pro
     // ---- 窗口跟着球跑。飞完后窗口左上角必须精确落在岛窗口左上角，所以跨过终点时再对一次位 ----
     if (t < FLY_END) {
       windowAligned = false
-      void win.setPosition(new PhysicalPosition(Math.round(originX * scale), Math.round(originY * scale)))
+      void placeWindow(originX * scale, originY * scale)
     } else if (!windowAligned) {
       windowAligned = true
-      void win.setPosition(new PhysicalPosition(island.left, island.top))
+      void placeWindow(island.left, island.top)
     }
 
     // ---- 透明度：曲线身体垫在底下始终不透明，只让上层的球/岛副本淡入淡出。
@@ -222,16 +233,14 @@ export async function prepare(target: Shape, ballWindow?: PhysicalPosition): Pro
     for (const el of [ballEl, islandEl, bodyEl, faceEl]) el.removeAttribute('style')
   }
 
-  const finish = async (to: Shape, targetBallWindow?: PhysicalPosition): Promise<void> => {
+  const finish = async (to: Shape, targetBallWindow?: Point2): Promise<void> => {
     // 收尾只改尺寸、左上角不动，岛/球副本就不会跳；位置仍然设一次，保证无论从哪个时刻收尾都精确到位
     if (to === 'island') {
-      await win.setPosition(new PhysicalPosition(island.left, island.top))
-      await win.setSize(new LogicalSize(SHAPES.island.width, SHAPES.island.height))
+      await placeWindow(island.left, island.top, island.width, island.height)
       await waitForViewport(islandCss.width, islandCss.height)
     } else {
       const target = targetBallWindow ?? pos
-      await win.setPosition(new PhysicalPosition(target.x, target.y))
-      await win.setSize(new LogicalSize(SHAPES.ball.width, SHAPES.ball.height))
+      await placeWindow(target.x, target.y, ballWindowOnScreen.width, ballWindowOnScreen.height)
       await waitForViewport(SHAPES.ball.width, SHAPES.ball.height)
     }
     cleanup()
@@ -253,9 +262,8 @@ export async function prepare(target: Shape, ballWindow?: PhysicalPosition): Pro
   stage.style.setProperty('--island-w', `${islandCss.width}px`)
   stage.style.setProperty('--island-h', `${islandCss.height}px`)
   seek(target === 'island' ? 0 : 1)
-  await win.setSize(
-    new PhysicalSize(Math.round(FLIGHT_WIDTH * scale), Math.round(FLIGHT_HEIGHT * scale)),
-  )
+  // 窗口原地扩大到飞行尺寸，左上角不动（cur 即 prepare 开头读到的当前位置）
+  await placeWindow(cur.x, cur.y, Math.round(FLIGHT_WIDTH * scale), Math.round(FLIGHT_HEIGHT * scale))
   await waitForViewport(FLIGHT_WIDTH, FLIGHT_HEIGHT)
   return { seek, finish }
 }
@@ -263,7 +271,7 @@ export async function prepare(target: Shape, ballWindow?: PhysicalPosition): Pro
 let running = false
 
 /** 完整播放一次转换。动画进行中再次调用会被忽略。 */
-export async function morphTo(target: Shape, ballWindow: PhysicalPosition): Promise<void> {
+export async function morphTo(target: Shape, ballWindow: Point2): Promise<void> {
   if (running) return
   running = true
   try {

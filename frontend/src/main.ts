@@ -2,12 +2,15 @@
 // 细节 02 拖动：系统级拖动，移动超过阈值才算拖，轻点不算。
 // 细节 03 形态：球 / 顶部灵动岛，窗口几何随形态切换。
 // 细节 04 转换：球与岛之间用水滴粘连动画过渡（见 morph.ts）。
+// 细节 05 吸附：拖到屏幕顶边松手变岛，拖离顶边松手变回球；松手由 Rust 侧结算（drag_settle.rs）。
 // 呼吸与阴影是纯 CSS 动画（见 styles.css），这里只驱动需要随机性与输入的部分。
 
-import { LogicalSize, PhysicalPosition } from '@tauri-apps/api/dpi'
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
 import { currentMonitor, getCurrentWindow } from '@tauri-apps/api/window'
-import { morphTo } from './morph'
+import { morphTo, type Point2 } from './morph'
 import { SHAPES, islandWindowRect, type Shape } from './shapes'
+import { nativeRect, placeWindow } from './native-window'
 
 const GAZE_SMOOTH_MS = 80
 const WANDER_IDLE_MS = 5000
@@ -18,13 +21,22 @@ const WANDER_MAX_MS = 8000
 const DRAG_THRESHOLD_PX = 4
 // 拖动结束后系统补出的事件可能被识别成双击，这段时间内的双击不算数
 const DOUBLE_CLICK_GUARD_MS = 500
+// 岛变回球时，球从岛正下方长出来：球窗口顶 = 岛窗口底 + 这么多物理像素
+const BALL_OFF_ISLAND_GAP_PX = 12
 
 // 最近一次拖动开始的时刻，用于挡掉拖动后紧跟的假双击
 let lastDragStartedAt = 0
-// 变成岛之前球所在的位置，变回球时回到原处
-let ballHome: PhysicalPosition | null = null
+// 下次变回球时的目标位置（窗口左上角，物理像素）
+let ballHome: Point2 | null = null
 // 转换动画进行中
 let morphing = false
+
+// Rust 侧 paloma:drag-settled 事件的载荷（drag_settle.rs 的 DragSettled）
+interface DragSettledPayload {
+  x: number
+  y: number
+  snap_top: boolean
+}
 
 function setupBlink(stage: HTMLElement): void {
   const schedule = (): void => {
@@ -102,6 +114,8 @@ function setupDrag(el: HTMLElement): void {
     stopTracking()
     // 交给系统移动循环接管：跟手程度与普通窗口一致，不受 IPC 往返延迟影响。
     void getCurrentWindow().startDragging()
+    // 系统拖动期间网页收不到松手，让 Rust 侧轮询左键并结算
+    void invoke('begin_drag_watch')
   }
 
   const stopTracking = (): void => {
@@ -123,22 +137,25 @@ function setupDrag(el: HTMLElement): void {
 
 /** 不播动画直接切换：窗口改尺寸、挪位置，页面换形态 */
 async function switchInstantly(shape: Shape): Promise<void> {
-  const win = getCurrentWindow()
   const stage = document.querySelector<HTMLElement>('.stage')
   if (!stage) return
   const box = SHAPES[shape]
 
   stage.classList.add('is-switching')
   try {
+    const monitor = await currentMonitor()
+    if (!monitor) return
+    const scale = monitor.scaleFactor
+    const width = Math.round(box.width * scale)
+    const height = Math.round(box.height * scale)
     if (shape === 'island') {
-      const monitor = await currentMonitor()
-      if (!monitor) return
-      await win.setSize(new LogicalSize(box.width, box.height))
       const rect = islandWindowRect(monitor)
-      await win.setPosition(new PhysicalPosition(rect.left, rect.top))
+      await placeWindow(rect.left, rect.top, rect.width, rect.height)
+    } else if (ballHome) {
+      await placeWindow(ballHome.x, ballHome.y, width, height)
     } else {
-      await win.setSize(new LogicalSize(box.width, box.height))
-      if (ballHome) await win.setPosition(ballHome)
+      const cur = await nativeRect()
+      await placeWindow(cur.x, cur.y, width, height)
     }
     stage.dataset.shape = shape
   } finally {
@@ -146,20 +163,24 @@ async function switchInstantly(shape: Shape): Promise<void> {
   }
 }
 
-async function applyShape(shape: Shape): Promise<void> {
-  if (morphing) return
-  const win = getCurrentWindow()
-  if (shape === 'island') ballHome = await win.outerPosition()
+/** 播放转换动画；系统开启"减少动态效果"时直接切换 */
+async function playShape(shape: Shape, targetBallWindow?: Point2): Promise<void> {
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
     await switchInstantly(shape)
     return
   }
   morphing = true
   try {
-    await morphTo(shape, ballHome ?? (await win.outerPosition()))
+    await morphTo(shape, targetBallWindow ?? ballHome ?? (await nativeRect()))
   } finally {
     morphing = false
   }
+}
+
+async function applyShape(shape: Shape): Promise<void> {
+  if (morphing) return
+  if (shape === 'island') ballHome = await nativeRect()
+  await playShape(shape)
 }
 
 function setupShapeSwitch(ball: HTMLElement, island: HTMLElement): void {
@@ -173,6 +194,42 @@ function setupShapeSwitch(ball: HTMLElement, island: HTMLElement): void {
   island.addEventListener('dblclick', to('ball'))
 }
 
+/** 拖动结算：按当前形态和松手位置决定吸附变岛、离开变回球，还是原地不动 */
+async function settleDrag(payload: DragSettledPayload): Promise<void> {
+  const stage = document.querySelector<HTMLElement>('.stage')
+  if (!stage || morphing) return
+  const shape = stage.dataset.shape as Shape
+  const where: Point2 = { x: payload.x, y: payload.y }
+
+  if (shape === 'ball') {
+    // 球停在松手处；贴顶则从这里起飞变岛
+    ballHome = where
+    if (payload.snap_top) await playShape('island')
+    return
+  }
+  if (shape === 'island') {
+    if (payload.snap_top) return
+    // 岛被拖离顶边：球从岛正下方长出来
+    const monitor = await currentMonitor()
+    if (!monitor) return
+    const scale = monitor.scaleFactor
+    const island = islandWindowRect(monitor)
+    const ballWidth = Math.round(SHAPES.ball.width * scale)
+    const target: Point2 = {
+      x: payload.x + Math.round((island.width - ballWidth) / 2),
+      y: payload.y + island.height + BALL_OFF_ISLAND_GAP_PX,
+    }
+    ballHome = target
+    await playShape('ball', target)
+  }
+}
+
+function setupDragSettle(): void {
+  void listen<DragSettledPayload>('paloma:drag-settled', (event) => {
+    void settleDrag(event.payload)
+  })
+}
+
 function main(): void {
   const stage = document.querySelector<HTMLElement>('.stage')
   const ball = document.querySelector<HTMLElement>('.ball')
@@ -182,6 +239,20 @@ function main(): void {
   setupDrag(ball)
   setupDrag(island)
   setupShapeSwitch(ball, island)
+  setupDragSettle()
+  // 程序化验证拖动结算用：把窗口挪到指定物理坐标，再让 Rust 立刻结算
+  // （左键没按着时 Rust 第一轮轮询就通过，等于"拖完松手"）
+  if (import.meta.env.DEV) {
+    const hooks = (window as unknown as { __palomaDev?: object }).__palomaDev
+    if (hooks) {
+      Object.assign(hooks, {
+        fakeSettle: async (x: number, y: number): Promise<void> => {
+          await placeWindow(x, y)
+          await invoke('begin_drag_watch')
+        },
+      })
+    }
+  }
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
   setupBlink(stage)
   setupGaze(stage)

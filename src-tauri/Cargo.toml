@@ -12,6 +12,18 @@ tauri-build = { version = "2", features = [] }
 tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# drag_settle.rs 的松手轮询用 tokio 定时器（与 tauri 内部 runtime 同源）
+tokio = { version = "1", features = ["time", "macros"] }
+
+# Windows 专用：拖动松手判定用键盘状态；窗口几何直控绕开运行时在多屏混合缩放下
+# 的坐标换算问题（副屏上物理坐标会被按主屏缩放系数错误放大）
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }
 
 [profile.dev]
 incremental = true
