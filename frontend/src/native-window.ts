@@ -25,3 +25,11 @@ export function placeWindow(x: number, y: number, width?: number, height?: numbe
     height: height === undefined ? null : Math.round(height),
   })
 }
+
+/**
+ * 告诉 Rust 侧当前的命中形状，点击穿透按它判断：
+ * ball = 球体椭圆，island = 岛圆角轮廓，morph = 过渡期间整窗穿透。
+ */
+export function setInteractionShape(shape: 'ball' | 'island' | 'morph'): Promise<void> {
+  return invoke('set_interaction_shape', { shape })
+}

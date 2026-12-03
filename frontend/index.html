@@ -8,22 +8,22 @@
     <link rel="stylesheet" href="/src/styles.css" />
   </head>
   <body>
-    <div class="stage" data-shape="ball">
+    <div class="stage" data-shape="ball" data-expression="idle">
       <div class="ball" aria-label="Paloma">
         <div class="face" aria-hidden="true">
-          <span class="eye"></span>
-          <span class="eye"></span>
+          <span class="eye"><svg class="eye-svg" viewBox="0 0 40 80" preserveAspectRatio="none"><path class="eye-shape" d="" /></svg></span>
+          <span class="eye"><svg class="eye-svg" viewBox="0 0 40 80" preserveAspectRatio="none"><path class="eye-shape" d="" /></svg></span>
         </div>
       </div>
       <span class="ground-shadow" aria-hidden="true"></span>
       <div class="island" aria-label="Paloma 状态岛">
         <div class="face" aria-hidden="true">
-          <span class="eye"></span>
-          <span class="eye"></span>
+          <span class="eye"><svg class="eye-svg" viewBox="0 0 40 80" preserveAspectRatio="none"><path class="eye-shape" d="" /></svg></span>
+          <span class="eye"><svg class="eye-svg" viewBox="0 0 40 80" preserveAspectRatio="none"><path class="eye-shape" d="" /></svg></span>
         </div>
         <div class="island-status">
           <span class="status-dot" aria-hidden="true"></span>
-          <span class="status-text">工作中</span>
+          <span class="status-text">待机中</span>
         </div>
       </div>
       <!-- 形态转换动画层：一条贝塞尔曲线画出的液态身体 + 一张跟随的脸 -->
@@ -32,8 +32,8 @@
           <path class="morph-body" d="" />
         </svg>
         <div class="face morph-face">
-          <span class="eye"></span>
-          <span class="eye"></span>
+          <span class="eye"><svg class="eye-svg" viewBox="0 0 40 80" preserveAspectRatio="none"><path class="eye-shape" d="" /></svg></span>
+          <span class="eye"><svg class="eye-svg" viewBox="0 0 40 80" preserveAspectRatio="none"><path class="eye-shape" d="" /></svg></span>
         </div>
       </div>
     </div>

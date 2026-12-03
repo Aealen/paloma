@@ -3,14 +3,17 @@
 // 细节 03 形态：球 / 顶部灵动岛，窗口几何随形态切换。
 // 细节 04 转换：球与岛之间用水滴粘连动画过渡（见 morph.ts）。
 // 细节 05 吸附：拖到屏幕顶边松手变岛，拖离顶边松手变回球；松手由 Rust 侧结算（drag_settle.rs）。
+// 细节 06 穿透与表情：透明区点击穿透由 Rust 侧单一 watcher 判定；六态眼形见 expressions.ts。
 // 呼吸与阴影是纯 CSS 动画（见 styles.css），这里只驱动需要随机性与输入的部分。
 
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { CheckMenuItem, Menu } from '@tauri-apps/api/menu'
 import { currentMonitor, getCurrentWindow } from '@tauri-apps/api/window'
+import { createExpressionPlayer, EXPRESSIONS, EXPRESSION_COPY, type Expression } from './expressions'
 import { morphTo, type Point2 } from './morph'
 import { SHAPES, islandWindowRect, type Shape } from './shapes'
-import { nativeRect, placeWindow } from './native-window'
+import { nativeRect, placeWindow, setInteractionShape } from './native-window'
 
 const GAZE_SMOOTH_MS = 80
 const WANDER_IDLE_MS = 5000
@@ -158,6 +161,7 @@ async function switchInstantly(shape: Shape): Promise<void> {
       await placeWindow(cur.x, cur.y, width, height)
     }
     stage.dataset.shape = shape
+    await setInteractionShape(shape)
   } finally {
     stage.classList.remove('is-switching')
   }
@@ -169,11 +173,14 @@ async function playShape(shape: Shape, targetBallWindow?: Point2): Promise<void>
     await switchInstantly(shape)
     return
   }
+  // 过渡画布覆盖大片透明区域，期间整窗穿透，动画结束再按目标形态恢复命中
+  await setInteractionShape('morph')
   morphing = true
   try {
     await morphTo(shape, targetBallWindow ?? ballHome ?? (await nativeRect()))
   } finally {
     morphing = false
+    await setInteractionShape(shape)
   }
 }
 
@@ -230,17 +237,54 @@ function setupDragSettle(): void {
   })
 }
 
+const reducedMotion = (): boolean => window.matchMedia('(prefers-reduced-motion: reduce)').matches
+
+/** 右键球或岛弹出原生菜单，预览六种表情；不占用左键拖动与双击 */
+async function setupExpressionMenu(
+  player: ReturnType<typeof createExpressionPlayer>,
+  targets: HTMLElement[],
+): Promise<void> {
+  const items = await Promise.all(
+    EXPRESSIONS.map((name) =>
+      CheckMenuItem.new({
+        id: `paloma:expression:${name}`,
+        text: EXPRESSION_COPY[name].label,
+        checked: name === 'idle',
+        action: () => setExpression(name),
+      }),
+    ),
+  )
+  const menu = await Menu.new({ items })
+
+  function setExpression(name: Expression): void {
+    player.set(name, reducedMotion())
+    items.forEach((item, index) => {
+      void item.setChecked(EXPRESSIONS[index] === name)
+    })
+  }
+
+  const onContextMenu = (event: Event): void => {
+    event.preventDefault()
+    void menu.popup()
+  }
+  for (const el of targets) el.addEventListener('contextmenu', onContextMenu)
+}
+
 function main(): void {
   const stage = document.querySelector<HTMLElement>('.stage')
   const ball = document.querySelector<HTMLElement>('.ball')
   const island = document.querySelector<HTMLElement>('.island')
   if (!stage || !ball || !island) return
+  const player = createExpressionPlayer(stage)
   // 拖动与形态切换是操作不是动效，不受"减少动态效果"影响。
   setupDrag(ball)
   setupDrag(island)
   setupShapeSwitch(ball, island)
   setupDragSettle()
-  // 程序化验证拖动结算用：把窗口挪到指定物理坐标，再让 Rust 立刻结算
+  void setupExpressionMenu(player, [ball, island])
+  // 启动时按球形态做命中判定
+  void setInteractionShape('ball')
+  // 程序化验证拖动结算与表情用：把窗口挪到指定物理坐标后立刻结算；直接切表情
   // （左键没按着时 Rust 第一轮轮询就通过，等于"拖完松手"）
   if (import.meta.env.DEV) {
     const hooks = (window as unknown as { __palomaDev?: object }).__palomaDev
@@ -250,10 +294,11 @@ function main(): void {
           await placeWindow(x, y)
           await invoke('begin_drag_watch')
         },
+        setExpression: (name: Expression): void => player.set(name, false),
       })
     }
   }
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  if (reducedMotion()) return
   setupBlink(stage)
   setupGaze(stage)
 }

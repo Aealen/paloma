@@ -46,10 +46,11 @@ const STRETCH_WAIST = 0.32
 // 鼓包与液桥交接处相对正上方的角度
 const SHOULDER_DEG = 50
 // 岛脸中心距岛左缘的距离：与 .island 的左内边距和岛内眼睛尺寸对应
-const ISLAND_FACE_CENTER_X = 31.5
+// 20px 左内边距 + 脸半宽 13px（8*2 + 10 gap 的一半）
+const ISLAND_FACE_CENTER_X = 33
 // 球脸与岛脸的眼睛高度，用于迁移时的缩放
-const BALL_EYE_HEIGHT = 22
-const ISLAND_EYE_HEIGHT = 14
+const BALL_EYE_HEIGHT = 28
+const ISLAND_EYE_HEIGHT = 16
 
 const clamp01 = (value: number): number => Math.max(0, Math.min(1, value))
 const lerp = (from: number, to: number, progress: number): number => from + (to - from) * progress

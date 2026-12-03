@@ -15,7 +15,7 @@ html, body {
 
 /* ---------- 形态：球 / 顶部灵动岛，由 data-shape 决定 ---------- */
 
-/* 球态下舞台是 144×104，球垂直居中；岛态下舞台铺满 264×38 的窗口。 */
+/* 球态下舞台是 144×104，球垂直居中；岛态下舞台铺满 320×38 的窗口。 */
 .stage {
   --gaze-nx: 0;
   --gaze-ny: 0;
@@ -39,43 +39,84 @@ html, body {
   display: flex;
   align-items: center;
   gap: var(--eye-gap);
-  transform: translate(calc(var(--gaze-nx) * var(--gaze-max-x)), calc(var(--gaze-ny) * var(--gaze-max-y)));
+  transform: translate(
+    calc(var(--gaze-nx) * var(--gaze-max-x) + var(--expression-bias-x, 0px)),
+    calc(var(--gaze-ny) * var(--gaze-max-y))
+  );
   transition: transform 80ms linear;
   will-change: transform;
 }
 
 .ball .face {
-  --eye-w: 11px;
-  --eye-h: 22px;
-  --eye-gap: 14px;
-  --gaze-max-x: 4px;
-  --gaze-max-y: 3px;
+  --eye-w: 14px;
+  --eye-h: 28px;
+  --eye-gap: 16px;
+  --gaze-max-x: 4.5px;
+  --gaze-max-y: 3.5px;
   position: absolute;
   inset: 0;
   justify-content: center;
 }
 
 .island .face {
-  --eye-w: 7px;
-  --eye-h: 14px;
-  --eye-gap: 9px;
+  --eye-w: 8px;
+  --eye-h: 16px;
+  --eye-gap: 10px;
   --gaze-max-x: 3px;
   --gaze-max-y: 2px;
 }
 
+/* 眼睛槽位：只负责尺寸与眨眼 transform；造型全部交给内部 SVG 路径。
+   眨眼与表情缩放各占一个变量，由 calc 组合——这样"思考"的大小眼不会被眨眼覆盖 */
 .eye {
+  --squint: 1;
+  --blink: 1;
   width: var(--eye-w);
   height: var(--eye-h);
-  border-radius: calc(var(--eye-w) / 2);
-  background: #f5f5f7;
   transform-origin: 50% 50%;
+  transform: scaleY(calc(var(--squint) * var(--blink)));
   transition: transform 140ms ease-out;
+}
+
+.eye-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.eye-shape {
+  fill: #f5f5f7;
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 200ms ease-out;
 }
 
 /* 闭合用 160ms、睁开用 140ms：不对称才自然 */
 .is-blinking .eye {
-  transform: scaleY(.08);
+  --blink: .08;
   transition-duration: 160ms;
+}
+
+/* ---------- 表情：眼形由 SVG 路径决定，这里只补姿态上的细微差异 ---------- */
+
+/* 思考：视线偏一侧，一只眼略眯、整体微斜，比对称形状更像在琢磨事 */
+.stage[data-expression="thinking"] { --expression-bias-x: 1.5px; }
+.stage[data-expression="thinking"] .eye:first-child { --squint: .62; }
+.stage[data-expression="thinking"] .eye:last-child { --squint: .92; }
+.stage[data-expression="thinking"] .eye-shape { transform: rotate(-6deg); }
+
+/* 异常：两只眼睛反向倾斜，窄条 + 外八，形成紧张感 */
+.stage[data-expression="error"] .eye-shape { transform: rotate(12deg); }
+.stage[data-expression="error"] .eye:last-child .eye-shape { transform: rotate(-12deg); }
+
+/* 完成：眼睛轻轻一弹，不占用眨眼的 transform */
+.stage.is-done-pulse .eye-shape { animation: eye-pop 320ms ease-out; }
+
+@keyframes eye-pop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.14, .86); }
+  100% { transform: scale(1); }
 }
 
 /* ---------- 球体：三层连续径向光 + 底缘环境反光 ---------- */
@@ -152,8 +193,16 @@ html, body {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #30d158;
-  box-shadow: 0 0 6px rgba(48, 209, 88, .6);
+  background: var(--expression-color, #30d158);
+  box-shadow: 0 0 6px var(--expression-color, #30d158);
+}
+
+/* 等待确认时状态点柔和脉冲，提示需要人看一眼 */
+.stage[data-expression="waiting"] .status-dot { animation: dot-pulse 1.8s ease-in-out infinite; }
+
+@keyframes dot-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .55; transform: scale(.78); }
 }
 
 /* ---------- 形态转换动画层：只在 morph 形态下出现 ---------- */
@@ -211,11 +260,11 @@ html, body {
 
 /* 跟着曲线走的那张脸：尺寸同球脸，以脸的中心定位 */
 .morph-face {
-  --eye-w: 11px;
-  --eye-h: 22px;
-  --eye-gap: 14px;
-  --gaze-max-x: 4px;
-  --gaze-max-y: 3px;
+  --eye-w: 14px;
+  --eye-h: 28px;
+  --eye-gap: 16px;
+  --gaze-max-x: 4.5px;
+  --gaze-max-y: 3.5px;
   --face-x: 0px;
   --face-y: 0px;
   --face-scale: 1;
@@ -226,8 +275,8 @@ html, body {
   transform-origin: 50% 50%;
   transform:
     translate(
-      calc(var(--face-x) - 18px + var(--gaze-nx) * var(--gaze-max-x)),
-      calc(var(--face-y) - 11px + var(--gaze-ny) * var(--gaze-max-y))
+      calc(var(--face-x) - 22px + var(--gaze-nx) * var(--gaze-max-x) + var(--expression-bias-x, 0px)),
+      calc(var(--face-y) - 14px + var(--gaze-ny) * var(--gaze-max-y))
     )
     scale(var(--face-scale));
   transition: none;
@@ -254,8 +303,8 @@ html, body {
   to { transform: none; }
 }
 
-/* 尊重系统减少动态效果设置：全部动画静止 */
+/* 尊重系统减少动态效果设置：全部动画静止（表情形状仍保留静态差异） */
 @media (prefers-reduced-motion: reduce) {
   .ball, .ground-shadow, .island { animation: none; }
-  .face { transition: none; }
+  .face, .eye, .eye-shape, .status-dot { transition: none; animation: none; }
 }

@@ -1,55 +1,43 @@
-# Paloma 迁移 Wails v3 → Electron
-
 ## Context
-Wails v3 在"灵动岛"窗口层的核心能力上全线受限：官方拖动在本机 WebView2 上失效、无逐像素点击穿透、事件/坐标语义混乱，每个窗口特性都要 Win32 手工兜底。老大拍板换 **Electron**——透明/穿透/跟手拖动/托盘全是数百万应用验证过的一等公民。同时决定：**Aora Bot 引擎不再引入**，参考其设计自研打磨手绘脸。
+当前 Paloma 已有球、顶部岛、拖动吸附和贝塞尔转换动画，但整个透明无边框窗口仍拦住其轮廓以外的鼠标点击；双眼也只有统一的胶囊形态。老大希望接下来先完成**点击穿透**与**表情体系**，继续暂缓 Agent 接入，并遵守“一次细节一轮验收”的节奏。
 
-前端 React 组件（球体/状态条/面板/动画）几乎全量复用；Go 侧仅内存待办+模拟事件，用 TS 在主进程重写；Wails 版本先 git commit 留档（**需老大授权首次 commit，仅 commit 不 push**）。
+## 推荐方案
+### 1. 透明区域点击穿透：Rust 原生命中检测 + 可去重的光标事件切换
+不裁剪窗口 Region，避免硬裁边缘、改坏球体渐变或在 morph 过程中同步复杂轮廓。由 Rust 在原生侧轮询屏幕光标位置，按当前形态判断光标是否落在可见图形内；只在状态变化时切换 Tauri 的 `set_ignore_cursor_events`：
+- 球态：只接收球体椭圆范围内的鼠标事件。
+- 岛态：只接收岛的圆角轮廓范围内事件。
+- 拖动中：保持事件可接收，直到 Rust 的拖动结算完成，避免移动循环期间误开启穿透。
+- 形态转换中：窗口过渡画布暂时穿透，动画结束后按最终形态恢复命中区域。
 
-## 关键收益（相对现状）
-- **点击穿透**：球外透明区域不挡鼠标（`setIgnoreMouseEvents(forward)`），Wails 完全做不到
-- **跟手拖动**：CSS `-webkit-app-region: drag` 系统级拖动，删除整个自研 useWindowDrag
-- **坐标一致**：主进程 DIP 逻辑坐标 + `screen` 模块多显示器权威，DPI 混用问题根除
+命中检测与已有 `drag_settle.rs` 状态合并，避免多套轮询相互争抢窗口输入状态；使用 `GetCursorPos`、已有物理窗口矩形和形态参数计算命中，配置短暂边界迟滞并对 ignore 状态去重，减少边缘抖动。Tauri Rust API 文档有 `set_ignore_cursor_events(bool)`；实现阶段先验证目标 Windows/WebView2 组合是否确实将事件交给底层窗口，再接入完整轮询。透明区重入依赖原生轮询，不依赖已被穿透掉的 DOM `pointermove`。
+
+### 2. 表情体系：六态、共享眼形、原生右键预览
+不增加嘴、腮红、眉毛或第三方包；保留碳黑球/岛和白色双眼。状态先定为 `idle / working / thinking / waiting / done / error`，岛上的文字与状态点同步切换。眼形建议：
+- idle：当前放松的竖向胶囊。
+- working：更专注、略收窄的目光。
+- thinking：半眯眼，并带轻微偏向的视线。
+- waiting：更睁开的眼形，轻柔停留脉冲。
+- done：弯月式满足眼形，短促轻弹只作用于眼睛。
+- error：略倾斜、紧张的眼形；岛状态文字及指示点同步提示。
+
+在每个现有 `.eye` 槽位内部放同一拓扑的 SVG 眼形路径，通过单一状态源插值更新；现有 `.face` 继续独占视线和 morph 定位/缩放，外层 `.eye` 继续独占眨眼缩放。路径状态不改变眼槽宽高、间距、face 尺寸或岛 padding，避免撞上 `morph.ts` 中现有的脸中心、基准尺寸和比例交接常量。状态保存在 `.stage[data-expression]`，不写入 `morph.ts` 收尾会清理掉的元素内联 `style`。所有三份脸（球、岛、morph）使用同一状态和动画时钟。
+
+预览使用现有 `@tauri-apps/api/menu` 的原生右键勾选菜单，提供六种状态。静态核对确认现有 `core:default` 包含菜单创建、弹出和勾选权限；右键仅绑定球/岛的可见区域，不抢占左键拖动。暴露一个内部 `setExpression()` 更新入口，未来 Agent 接入可以调用它，但本轮不接 Agent。
 
 ## 实施步骤
+1. 在 `drag_settle.rs` 扩展一个统一交互状态和原生 cursor-watch 生命周期；启动时按球态工作，拖动/结算/morph 时明确锁定输入模式，普通状态下按椭圆或岛圆角命中测试切换事件忽略状态。
+2. 在 `main.rs` 初始化交互状态和单一 watcher；扩展前端状态命令或事件，确保球↔岛↔morph 转换前后同步 hit-test 形态，拖动期间不被穿透逻辑打断。
+3. 新增 `expressions.ts`（状态定义、标签/颜色映射、六个同拓扑 SVG 眼形路径及单一可取消插值动画）；扩展 `index.html` 三份 face 的 eye 内部结构，修改 `styles.css` 眼形状态、岛状态文案视觉和 reduced-motion 静态表达。
+4. 在 `main.ts` 订阅/设置表达状态，并创建可复用的 Tauri 原生右键预览菜单；菜单勾选状态与 stage、岛文案同步，菜单关闭和状态快速切换不遗留动画/事件处理器。
+5. 先验证输入控制，再验表情：前端 `pnpm build`、Rust `cargo check`；启动开发版本检查控制台与命中状态；实机手测球/岛透明区穿透和重新进入、右键菜单可用、左键拖动/边缘吸附/morph 不受干扰；逐一检查六种眼形在球、岛、水滴转换三处同步且眨眼/视线仍可叠加。
 
-### 0. git 留档（需授权）
-当前仓库零提交（全部 untracked）。首次 `git commit` 保存 Wails 版本全部现状（仅 commit，不 push）。
+## 关键文件
+- Rust：`src-tauri/src/drag_settle.rs`、`src-tauri/src/main.rs`、必要时 `src-tauri/Cargo.toml`。
+- UI/状态：`frontend/index.html`、`frontend/src/styles.css`、`frontend/src/main.ts`，新增 `frontend/src/expressions.ts`。
+- 几何复用：`frontend/src/native-window.ts` 的真实物理窗口矩形、`frontend/src/shapes.ts` 的球/岛尺寸与几何；转换关键帧继续复用 `frontend/src/morph.ts`，不重写水滴身体。
 
-### 1. 工程脚手架
-- 根 `package.json` 改为 Electron 工程：`electron`（最新稳定 33+）、`electron-vite`（主/preload/renderer 三段构建 + dev HMR）、React 19/TS 保留、pnpm
-- 删除 Wails 产物：`*.go`、`go.mod/sum`、`frontend/bindings/`、`build/`、`Taskfile.yml`、`wails.json`（已在 git 留档）
-- 删除 Aora：`frontend/src/components/AoraFace.tsx`、`frontend/src/types/aora-bot.d.ts`、`@aora-bot/element` 依赖、README 署名段
-- `electron.vite.config.ts`：renderer 沿用 frontend/（Vite 配置迁移，去掉 wails 插件）
-
-### 2. 主进程窗口层 `electron/main/window.ts`（对齐 ui_mode.go 逻辑，换 DIP 逻辑坐标）
-- `BrowserWindow({ transparent, frame:false, resizable:false, alwaysOnTop, skipTaskbar, hasShadow:false })`
-- 五形态尺寸：compact 144×104 / panel 420×570 / notification 350×112 / dock 140×320，`edgePadding 10`、`snapMargin 96`（物理值 ÷1.25）
-- `applyMode(mode)`：当前窗口中心锚定 + `screen.getDisplayNearestPoint().workArea` 钳制 + `setBounds`，广播 `mode:changed`
-- **吸附**：`win.on('moved')` debounce 250ms → 中心距工作区左右缘 ≤96 → dock 贴边 / 已 dock 则恢复 compact
-- **穿透**：renderer 每帧（pointermove）`elementFromPoint` 判定是否命中交互元素 → IPC `set-passthrough` → 主进程 `setIgnoreMouseEvents(true/false, {forward:true})`
-
-### 3. 数据层主进程重写 `electron/main/store.ts`
-按 internal/ 领域模型 TS 重写：AgentEvent/Todo/Automation 内存存储、模拟事件定时器（7s 序列）、最近 30 条截断。IPC：`ipcMain.handle`（snapshot/triggerSimulation/start|stopSimulation/addTodo/completeTodo/togglePanel/setMode）+ `webContents.send('agent-event')`。
-
-### 4. preload `electron/preload/index.ts`
-`contextBridge.exposeInMainWorld('paloma', { snapshot, triggerSimulation, ..., onAgentEvent, onModeChanged, onSettled, setPassthrough })`
-
-### 5. renderer 迁移（改动收敛在 5 个已知接触面）
-- `types.ts`：Go 枚举改手写常量（AgentStatus/EventType/TodoStatus 等，自包含）
-- `backend.ts`：`desktopBackend` 换 `window.paloma`；Backend 接口与预览实现原样保留
-- `useWindowDrag.ts` **删除**；Mascot/EdgeDock 的 dragHandlers 换 CSS `-webkit-app-region: drag`（按钮 no-drag），styles.css 7 处 `--wails-draggable` 同步替换；轻点用 onClick
-- `useDragSettle.ts`：订阅 `mode:changed`/`settled` IPC 事件
-- `App.tsx`：形态切换改调 `window.paloma.togglePanel/setMode`；去 face 分支（只留手绘脸）；ActivityPanel 去掉脸型切换 UI
-- Mascot/EdgeDock/ActivityPanel/styles.css 其余原样搬运
-
-### 6. 托盘 `electron/main/tray.ts`
-Tray + 菜单（显示/隐藏小球、退出）；关窗即隐藏到托盘。
-
-### 7. 验证
-- `pnpm typecheck` + `electron-vite build` 通过
-- dev 启动手测：拖动跟手（系统级）、球外点击穿透、点击展开面板、Esc 收起、拖右缘吸附状态条、状态条点击展开、拖离恢复
-- CUA 回归核心链路（点击/吸附静态形态）
-- 更新 README（Electron 架构）、迁移记忆文件
-
-## 交付边界
-首期 dev 运行验证；electron-builder 打包（NSIS）留二期。Go 测试随 Wails 版本留档，TS 侧以手测+类型检查为验证基线。
+## 验证与验收
+- 编译：`pnpm build` 与 `cargo check`。
+- 穿透：球外与岛外角点击应到达底层应用；移回球/岛轮廓内后，右键菜单、左键拖动应恢复；手测主屏及副屏；拖动和 morph 阶段不能被穿透 watcher 中断。
+- 表情：用右键菜单逐一切换六态，检查岛文案/状态点、球/岛/morph 三份脸一致，眨眼与 gaze 不互相覆盖；完成/错误等状态快速连续选择后不发生旧动画回写；系统减少动态效果开启时，状态仍有清晰静态区别。
+- 按老大之前的偏好，不用自动化脚本合成或控制鼠标；涉及真实点击穿透与拖动的最后验收由老大手测。
